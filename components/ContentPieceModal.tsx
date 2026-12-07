@@ -124,7 +124,7 @@ export default function ContentPieceModal({
               type="button"
               disabled={saving}
               onClick={handleDelete}
-              className="px-4 py-2 text-xs font-medium text-white bg-neutral-900 hover:bg-neutral-800 rounded-md disabled:opacity-50"
+              className="px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-500 rounded-md disabled:opacity-50"
             >
               {saving ? "Borrando..." : "Borrar"}
             </button>
@@ -132,7 +132,7 @@ export default function ContentPieceModal({
               type="button"
               disabled={saving}
               onClick={() => setConfirmingDelete(false)}
-              className="px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-500 rounded-md disabled:opacity-50"
+              className="px-4 py-2 text-xs font-medium text-muted hover:text-text rounded-md disabled:opacity-50"
             >
               Cancelar
             </button>
