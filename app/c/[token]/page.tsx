@@ -1,7 +1,8 @@
-import { createClient } from "@supabase/supabase-js";
 import Image from "next/image";
+import { createAdminClient } from "@/lib/supabase/admin";
 import PublicCalendarView, { type PublicCalendarItem } from "@/components/PublicCalendarView";
 import { pieceLabel } from "@/lib/types";
+import { addPeriods, payDatesFor, periodOf } from "@/lib/billing";
 
 // Vista pública de solo lectura: se resuelve enteramente en el servidor (Server
 // Component). El navegador del cliente nunca recibe credenciales de Supabase ni
@@ -24,24 +25,32 @@ interface RawPiece {
   due_date: string;
 }
 
-interface RawPayment {
-  due_date: string;
-  label: string | null;
+interface RawBilling {
+  pay_day: number;
+  start_period: string;
 }
 
 async function getPublicCalendarData(token: string) {
-  const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-  );
+  // Service role: las tablas ya no aceptan anon. Cada query de abajo se acota a este cliente.
+  const supabase = createAdminClient();
+  if (!supabase) throw new Error("Falta SUPABASE_SERVICE_ROLE_KEY en el servidor.");
 
-  const { data: client } = await supabase
+  const { data: client, error: clientError } = await supabase
     .from("clients")
     .select("id, name, paused")
     .eq("public_token", token)
     .maybeSingle();
 
-  if (!client) return null;
+  // Distingue "token inexistente" de "Supabase rechazó la consulta" (llave inválida,
+  // proyecto equivocado, columna faltante). Solo va al log del servidor, nunca al cliente.
+  if (clientError) {
+    console.error("[public-calendar] clients lookup failed:", clientError.code, clientError.message);
+    return { error: true as const };
+  }
+  if (!client) {
+    console.error("[public-calendar] no client matches token prefix:", token.slice(0, 4));
+    return null;
+  }
 
   // Cliente pausado: el link sigue siendo válido, pero su contenido se congela
   // igual que en el dashboard interno -- no se muestra nada hasta que se reanude.
@@ -61,10 +70,18 @@ async function getPublicCalendarData(token: string) {
       .eq("client_id", client.id)
       .not("due_date", "is", null),
     supabase
-      .from("client_payments")
-      .select("due_date, label")
-      .eq("client_id", client.id),
+      .from("client_billing")
+      .select("pay_day, start_period")
+      .eq("client_id", client.id)
+      .maybeSingle(),
   ]);
+
+  for (const [name, res] of [["events", eventsRes], ["content_pieces", piecesRes], ["client_billing", paymentsRes]] as const) {
+    if (res.error) console.error(`[public-calendar] ${name} query failed:`, res.error.code, res.error.message);
+  }
+
+  const billing = paymentsRes.data as RawBilling | null;
+  const todayISO = new Date().toISOString().slice(0, 10);
 
   const items: PublicCalendarItem[] = [
     ...((eventsRes.data as RawEvent[]) ?? []).map((e) => ({
@@ -79,11 +96,14 @@ async function getPublicCalendarData(token: string) {
       type: "entrega" as const,
       title: `Entrega ${pieceLabel(p)}`,
     })),
-    ...((paymentsRes.data as RawPayment[]) ?? []).map((pay) => ({
-      date: pay.due_date,
-      type: "pago" as const,
-      title: pay.label || "Pago",
-    })),
+    // Día de pago mensual: dos meses atrás y un año adelante (solo la fecha, nunca el monto).
+    ...(billing
+      ? payDatesFor(billing, addPeriods(periodOf(todayISO), -2), 14).map((date) => ({
+          date,
+          type: "pago" as const,
+          title: "Día de pago",
+        }))
+      : []),
   ];
 
   return { clientName: client.name as string, paused: false, items };
@@ -95,7 +115,9 @@ export default async function PublicClientCalendarPage({
   params: Promise<{ token: string }>;
 }) {
   const { token } = await params;
-  const data = await getPublicCalendarData(token);
+  const result = await getPublicCalendarData(token);
+  const loadError = !!result && "error" in result;
+  const data = result && !("error" in result) ? result : null;
 
   return (
     <div className="min-h-screen bg-[#F7F5F2]">
@@ -109,14 +131,21 @@ export default async function PublicClientCalendarPage({
               Calendario de contenido
             </p>
             <h1 className="text-xl font-bold text-[#2A2823]">
-              {data ? data.clientName : "Enlace no disponible"}
+              {data ? data.clientName : loadError ? "Calendario no disponible" : "Enlace no disponible"}
             </h1>
           </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-4xl px-6 py-8">
-        {!data ? (
+        {loadError ? (
+          <div className="rounded-2xl border border-[#E6E2DA] bg-white p-8 text-center shadow-sm">
+            <p className="text-sm text-[#2A2823] font-medium">
+              No pudimos cargar el calendario en este momento.
+            </p>
+            <p className="mt-1 text-xs text-[#8A8680]">Intenta de nuevo en unos minutos.</p>
+          </div>
+        ) : !data ? (
           <div className="rounded-2xl border border-[#E6E2DA] bg-white p-8 text-center shadow-sm">
             <p className="text-sm text-[#2A2823] font-medium">
               Este enlace no es válido o ya no está disponible.
